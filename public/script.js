@@ -1,99 +1,159 @@
-function isValidYouTubeUrl(url) {
-    const regex = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\/.*[?&]v=([^&#]+).*$/;
-    return regex.test(url);
-}
+(() => {
+  const form = document.getElementById("searchForm");
+  const input = document.getElementById("videoUrl");
+  const searchBtn = document.getElementById("searchBtn");
+  const status = document.getElementById("statusMessage");
+  const result = document.getElementById("videoContainer");
+  const thumbnail = document.getElementById("videoThumbnail");
+  const contentType = document.getElementById("contentType");
+  const resultTitle = document.getElementById("resultTitle");
+  const resultDescription = document.getElementById("resultDescription");
+  const playlistButton = document.getElementById("playlistDownloadBtn");
+  const downloadButtons = [...document.querySelectorAll("[data-format]")];
+  let currentUrl = "";
+  let isPlaylist = false;
+  let busy = false;
 
-function extractVideoId(url) {
-    const match = url.match(/[?&]v=([^&#]+)/);
-    return match ? match[1] : null;
-}
+  function parseYouTubeUrl(value) {
+    try {
+      const url = new URL(value.trim());
+      const host = url.hostname.toLowerCase();
+      const validHost = host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com");
+      if (!validHost || !["http:", "https:"].includes(url.protocol)) return null;
 
-function searchVideo() {
-    const url = document.getElementById("videoUrl").value;
-    const playlistMessage = document.getElementById("playlistMessage");
-    const playlistCommand = document.getElementById("playlistCommand");
-    const commandContainer = document.getElementById("commandContainer");
+      let videoId = url.searchParams.get("v");
+      if (host === "youtu.be") videoId = url.pathname.split("/").filter(Boolean)[0] || null;
+      if (!videoId) {
+        const parts = url.pathname.split("/").filter(Boolean);
+        if (["shorts", "embed", "live"].includes(parts[0])) videoId = parts[1] || null;
+      }
+      const playlistId = url.searchParams.get("list");
+      if (!videoId && !playlistId) return null;
+      return { url: url.toString(), videoId, playlistId };
+    } catch {
+      return null;
+    }
+  }
 
-    if (!url || !isValidYouTubeUrl(url)) {
-        alert("Ingresa un enlace válido de YouTube");
-        return;
+  function setBusy(value, message) {
+    busy = value;
+    searchBtn.disabled = value;
+    downloadButtons.forEach(button => button.disabled = value);
+    playlistButton.disabled = value;
+    searchBtn.textContent = value ? "Espera…" : "Buscar";
+    if (message) status.textContent = message;
+  }
+
+  function reset() {
+    currentUrl = "";
+    isPlaylist = false;
+    busy = false;
+    form.classList.remove("hidden");
+    result.classList.add("hidden");
+    status.textContent = "";
+    input.value = "";
+    thumbnail.removeAttribute("src");
+    thumbnail.classList.add("hidden");
+    setBusy(false);
+    input.focus();
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (busy) return;
+
+    const parsed = parseYouTubeUrl(input.value);
+    if (!parsed) {
+      status.textContent = "Introduce un enlace válido de YouTube.";
+      input.focus();
+      return;
     }
 
-    const videoId = extractVideoId(url);
-    if (videoId) {
-        document.getElementById("videoThumbnail").src = `https://img.youtube.com/vi/${videoId}/0.jpg`;
-    }
+    currentUrl = parsed.url;
+    isPlaylist = Boolean(parsed.playlistId);
+    form.classList.add("hidden");
+    result.classList.remove("hidden");
+    status.textContent = "";
 
-    document.getElementById("inputContainer").classList.add("hidden");
-    document.getElementById("videoContainer").classList.remove("hidden");
+    contentType.textContent = isPlaylist ? "PLAYLIST DETECTADA" : "VÍDEO DETECTADO";
+    resultTitle.textContent = isPlaylist ? "Tu playlist está lista" : "Tu vídeo está listo";
+    resultDescription.textContent = isPlaylist
+      ? "Descargaremos las pistas disponibles y las agruparemos en un ZIP."
+      : "Elige MP3, MP4 o ambos formatos en un ZIP.";
 
-    if (url.includes("list=")) {
-        playlistCommand.textContent = `yt-dlp -x --audio-format mp3 -o "%(title)s.%(ext)s" "${url}"`;
-        playlistMessage.classList.remove("hidden");
-        commandContainer.classList.add("hidden"); // Asegurar que el comando esté oculto al inicio
+    if (parsed.videoId) {
+      thumbnail.src = "https://img.youtube.com/vi/" + encodeURIComponent(parsed.videoId) + "/hqdefault.jpg";
+      thumbnail.classList.remove("hidden");
+      thumbnail.onerror = () => thumbnail.classList.add("hidden");
     } else {
-        playlistMessage.classList.add("hidden");
+      thumbnail.classList.add("hidden");
     }
-}
 
-async function download(format) {
-    const url = document.getElementById("videoUrl").value;
-    const statusMessage = document.getElementById("statusMessage");
-    statusMessage.innerText = `⚠️ Descargando en formato ${format.toUpperCase()}...`;
+    downloadButtons.forEach(button => {
+      button.classList.toggle("hidden", isPlaylist);
+    });
+    playlistButton.classList.toggle("hidden", !isPlaylist);
+  });
+
+  async function download(endpoint, payload, fallbackName, button) {
+    if (busy) return;
+    setBusy(true, "Preparando la descarga… No cierres esta página.");
+    if (button) button.setAttribute("aria-busy", "true");
 
     try {
-        const response = await fetch("/download", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url, format })
-        });
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
 
-        if (!response.ok) throw new Error("Error al descargar el archivo");
+      if (!response.ok) {
+        let message = "No se ha podido completar la descarga.";
+        try {
+          const data = await response.json();
+          if (data.error) message = data.error;
+        } catch {}
+        throw new Error(message);
+      }
 
-        // Convertir respuesta a Blob
-        const blob = await response.blob();
-        const filename = response.headers.get("X-Filename") || (format === "both" ? "video_audio.zip" : `video.${format}`);
-
-        // Crear enlace para descargar y permitir seleccionar carpeta
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-
-        statusMessage.innerText = "✅ Descarga completada. ¿Deseas buscar otro video?";
-        document.getElementById("videoContainer").classList.add("hidden");
-        document.getElementById("confirmationScreen").classList.remove("hidden");
-
+      const blob = await response.blob();
+      const filename = response.headers.get("X-Filename") || fallbackName;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+      status.textContent = "Descarga preparada. Si Safari no la guarda automáticamente, revisa Descargas en Archivos.";
     } catch (error) {
-        statusMessage.innerText = "❌ Error al descargar el archivo.";
+      status.textContent = error.message || "Ha ocurrido un error. Inténtalo de nuevo.";
+    } finally {
+      setBusy(false);
+      if (button) button.removeAttribute("aria-busy");
     }
-}
+  }
 
-// Asignar el evento al botón al cargar la página
-document.addEventListener("DOMContentLoaded", function () {
-    const showCommandBtn = document.getElementById("showCommandBtn");
-    if (showCommandBtn) {
-        showCommandBtn.addEventListener("click", function () {
-            document.getElementById("commandContainer").classList.toggle("hidden");
-        });
-    }
-});
-
-function copyToClipboard() {
-    const text = document.getElementById("playlistCommand").textContent;
-    navigator.clipboard.writeText(text).then(() => {
-        alert("Comando copiado al portapapeles");
-    }).catch(err => {
-        console.error("Error al copiar: ", err);
+  downloadButtons.forEach(button => {
+    button.addEventListener("click", () => {
+      const format = button.dataset.format;
+      download("/download", { url: currentUrl, format }, format === "both" ? "video-audio.zip" : "video." + format, button);
     });
-}
+  });
 
-function resetSearch() {
-    location.reload();
-}
+  playlistButton.addEventListener("click", () => {
+    download("/download-playlist", { url: currentUrl }, "playlist-mp3.zip", playlistButton);
+  });
 
-function sayGoodbye() {
-    document.body.innerHTML = "<h1>¡Gracias, hasta la próxima! 👋</h1>";
-}
+  document.getElementById("newSearchBtn").addEventListener("click", reset);
+
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/service-worker.js").catch(error => {
+        console.warn("No se pudo registrar el service worker:", error);
+      });
+    });
+  }
+})();
