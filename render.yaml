@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: mp3-yt-iphone
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
